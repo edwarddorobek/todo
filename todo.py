@@ -56,6 +56,59 @@ def format_entry(name: str, hash_id: str, priority: int, project: str) -> str:
     )
 
 
+_HEADER_RE = re.compile(r"^\[(x|~)?\] \(([0-9a-f]{8})\) (.+)$")
+_STATUS_MAP = {None: "open", "~": "in-progress", "x": "completed"}
+_STATUS_BADGE = {"open": "[ ]", "in-progress": "[~]", "completed": "[x]"}
+
+
+def parse_todo_file(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    lines = path.read_text(encoding="utf-8").splitlines()
+    tasks = []
+    i = 0
+    while i < len(lines):
+        m = _HEADER_RE.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        task = {
+            "status": _STATUS_MAP[m.group(1) or None],
+            "hash": m.group(2),
+            "name": m.group(3),
+            "project": "",
+            "priority": 0,
+            "date_filed": "",
+            "date_completed": "",
+            "notes": "",
+        }
+        i += 1
+        while i < len(lines) and lines[i].strip():
+            key, _, val = lines[i].partition(": ")
+            val = val.strip()
+            if key == "Project":
+                task["project"] = val
+            elif key == "Priority":
+                try:
+                    task["priority"] = int(val)
+                except ValueError:
+                    pass
+            elif key == "Date Filed":
+                task["date_filed"] = val
+            elif key == "Date Completed":
+                task["date_completed"] = val
+            i += 1
+        if i < len(lines) and not lines[i].strip():
+            i += 1
+        notes_lines = []
+        while i < len(lines) and not _HEADER_RE.match(lines[i]):
+            notes_lines.append(lines[i])
+            i += 1
+        task["notes"] = "\n".join(notes_lines).strip()
+        tasks.append(task)
+    return tasks
+
+
 def cmd_add(args: argparse.Namespace) -> None:
     name, priority, project = parse_add_input(args.text)
     if not name:
@@ -71,6 +124,66 @@ def cmd_add(args: argparse.Namespace) -> None:
     print(f"Added: ({hash_id}) {name}")
 
 
+def cmd_log(args: argparse.Namespace) -> None:
+    tasks = parse_todo_file(get_todo_path())
+    if not tasks:
+        print("No tasks found.")
+        return
+
+    for f in args.filter or []:
+        if "=" not in f:
+            print(f"Error: invalid filter '{f}', expected key=value.", file=sys.stderr)
+            sys.exit(1)
+        key, _, value = f.partition("=")
+        key, value = key.lower().strip(), value.strip()
+        if key == "status":
+            tasks = [t for t in tasks if t["status"] == value.lower()]
+        elif key == "project":
+            tasks = [t for t in tasks if value.lower() in t["project"].lower()]
+        elif key == "text":
+            tasks = [t for t in tasks if value.lower() in t["name"].lower()]
+        else:
+            print(f"Error: unknown filter key '{key}'. Use status, project, or text.", file=sys.stderr)
+            sys.exit(1)
+
+    if args.sort:
+        if args.sort == "priority":
+            tasks.sort(key=lambda t: t["priority"])
+        elif args.sort == "project":
+            tasks.sort(key=lambda t: t["project"].lower())
+        elif args.sort == "date":
+            def _parse_date(t: dict) -> datetime:
+                try:
+                    return datetime.strptime(t["date_filed"], "%d %B %Y")
+                except ValueError:
+                    return datetime.min
+            tasks.sort(key=_parse_date)
+
+    if args.reverse_sort:
+        tasks.reverse()
+
+    if args.n is not None:
+        tasks = tasks[: args.n]
+
+    if not tasks and args.n is None:
+        print("No tasks found.")
+        return
+
+    for task in tasks:
+        badge = _STATUS_BADGE[task["status"]]
+        if args.simple:
+            print(f"{badge} ({task['hash']}) {task['name']}")
+        else:
+            print(f"{badge} ({task['hash']}) {task['name']}")
+            print(f"  Project:   {task['project']}")
+            print(f"  Priority:  {task['priority']}")
+            print(f"  Filed:     {task['date_filed']}")
+            print(f"  Completed: {task['date_completed']}")
+            if task["notes"]:
+                print(f"  Notes:     {task['notes'].splitlines()[0]}")
+            print()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="todo")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -78,6 +191,14 @@ def main() -> None:
     add_p = sub.add_parser("add", help="Add a new task")
     add_p.add_argument("text", help='Task text, e.g. "Fix bug !1 @auth"')
     add_p.set_defaults(func=cmd_add)
+
+    log_p = sub.add_parser("log", help="List tasks")
+    log_p.add_argument("-n", type=int, default=None, metavar="N", help="Limit output to N tasks")
+    log_p.add_argument("--sort", choices=["date", "project", "priority"], default=None)
+    log_p.add_argument("--reverse_sort", action="store_true")
+    log_p.add_argument("--simple", action="store_true")
+    log_p.add_argument("-filter", dest="filter", action="append", metavar="key=value")
+    log_p.set_defaults(func=cmd_log)
 
     args = parser.parse_args()
     args.func(args)
