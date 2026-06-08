@@ -224,6 +224,45 @@ def cmd_sort(args: argparse.Namespace) -> None:
     print(f"Sorted {len(blocks)} task{'s' if len(blocks) != 1 else ''} by {key}.")
 
 
+def cmd_clean(args: argparse.Namespace) -> None:
+    in_path = Path(args.inFile) if args.inFile else get_todo_path()
+    if not in_path.exists():
+        print(f"{in_path.name} not found.", file=sys.stderr)
+        sys.exit(1)
+
+    lines = in_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    starts = [i for i, ln in enumerate(lines) if _HEADER_RE.match(ln.rstrip("\n"))]
+    if not starts:
+        print("No tasks found.")
+        return
+
+    tasks = parse_todo_file(in_path)
+    blocks: list[tuple[dict, str]] = []
+    for j, start in enumerate(starts):
+        end = starts[j + 1] if j + 1 < len(starts) else len(lines)
+        blocks.append((tasks[j], "".join(lines[start:end])))
+
+    to_clean = [(t, raw) for t, raw in blocks if t["status"] == "completed"]
+    to_keep = [(t, raw) for t, raw in blocks if t["status"] != "completed"]
+
+    if not to_clean:
+        print("No completed tasks to clean.")
+        return
+
+    n = len(to_clean)
+    label = f"{n} task{'s' if n != 1 else ''}"
+
+    in_path.write_text("".join(raw for _, raw in to_keep), encoding="utf-8")
+
+    if args.delete:
+        print(f"Deleted {label}.")
+    else:
+        out_path = Path(args.outFile) if args.outFile else in_path.parent / "todo_archive.txt"
+        existing = out_path.read_text(encoding="utf-8") if out_path.exists() else ""
+        out_path.write_text(existing + "".join(raw for _, raw in to_clean), encoding="utf-8")
+        print(f"Archived {label} to {out_path.name}.")
+
+
 def cmd_validate(args: argparse.Namespace) -> None:
     path = get_todo_path()
     if not path.exists():
@@ -298,6 +337,12 @@ def main() -> None:
     sort_p.add_argument("key", choices=["date", "project", "priority"])
     sort_p.add_argument("-file", dest="file", metavar="PATH", default=None, help="Override target file")
     sort_p.set_defaults(func=cmd_sort)
+
+    clean_p = sub.add_parser("clean", help="Move completed tasks to todo_archive.txt")
+    clean_p.add_argument("--delete", action="store_true", help="Discard instead of archiving")
+    clean_p.add_argument("-inFile", dest="inFile", metavar="PATH", default=None)
+    clean_p.add_argument("-outFile", dest="outFile", metavar="PATH", default=None)
+    clean_p.set_defaults(func=cmd_clean)
 
     validate_p = sub.add_parser("validate", help="Check todo.txt for format violations")
     validate_p.set_defaults(func=cmd_validate)
