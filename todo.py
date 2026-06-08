@@ -57,6 +57,9 @@ def format_entry(name: str, hash_id: str, priority: int, project: str) -> str:
 
 
 _HEADER_RE = re.compile(r"^\[(x|~)?\] \(([0-9a-f]{8})\) (.+)$")
+_GRAY = "\033[90m"
+_PURPLE = "\033[95m"
+_RESET = "\033[0m"
 _STATUS_MAP = {None: "open", "~": "in-progress", "x": "completed"}
 _STATUS_BADGE = {"open": "[ ]", "in-progress": "[~]", "completed": "[x]"}
 
@@ -171,10 +174,12 @@ def cmd_log(args: argparse.Namespace) -> None:
 
     for task in tasks:
         badge = _STATUS_BADGE[task["status"]]
+        hash_str = f"{_GRAY}({task['hash']}){_RESET}"
+        name_str = f"{_PURPLE}{task['name']}{_RESET}"
         if args.simple:
-            print(f"{badge} ({task['hash']}) {task['name']}")
+            print(f"{badge} {hash_str} {name_str}")
         else:
-            print(f"{badge} ({task['hash']}) {task['name']}")
+            print(f"{badge} {hash_str} {name_str}")
             print(f"  Project:   {task['project']}")
             print(f"  Priority:  {task['priority']}")
             print(f"  Filed:     {task['date_filed']}")
@@ -182,6 +187,60 @@ def cmd_log(args: argparse.Namespace) -> None:
             if task["notes"]:
                 print(f"  Notes:     {task['notes'].splitlines()[0]}")
             print()
+
+
+def cmd_validate(args: argparse.Namespace) -> None:
+    path = get_todo_path()
+    if not path.exists():
+        print("todo.txt not found.", file=sys.stderr)
+        sys.exit(1)
+
+    lines = path.read_text(encoding="utf-8").splitlines()
+    violations: list[str] = []
+    hash_lines: dict[str, int] = {}
+    in_meta = False
+
+    for lineno, line in enumerate(lines, 1):
+        if line.startswith("["):
+            m = _HEADER_RE.match(line)
+            if not m:
+                violations.append(f"Line {lineno}: malformed header")
+                in_meta = False
+            else:
+                h = m.group(2)
+                if h in hash_lines:
+                    violations.append(
+                        f"Line {lineno}: duplicate hash ({h}) — also at line {hash_lines[h]}"
+                    )
+                else:
+                    hash_lines[h] = lineno
+                in_meta = True
+        elif in_meta and not line.strip():
+            in_meta = False
+        elif in_meta and line.startswith("Priority: "):
+            val = line[len("Priority: "):]
+            try:
+                int(val)
+            except ValueError:
+                violations.append(f'Line {lineno}: Priority "{val}" is not an integer')
+
+    for task in parse_todo_file(path):
+        tag = f"Task ({task['hash']})"
+        if not task["date_filed"]:
+            violations.append(f"{tag}: Date Filed is empty")
+        for date_key, label in (("date_filed", "Date Filed"), ("date_completed", "Date Completed")):
+            val = task[date_key]
+            if val:
+                try:
+                    datetime.strptime(val, "%d %B %Y")
+                except ValueError:
+                    violations.append(f'{tag}: {label} "{val}" is not in format "D Month YYYY"')
+
+    if violations:
+        for v in violations:
+            print(v)
+        sys.exit(1)
+    print("todo.txt is valid.")
 
 
 def main() -> None:
@@ -199,6 +258,9 @@ def main() -> None:
     log_p.add_argument("--simple", action="store_true")
     log_p.add_argument("-filter", dest="filter", action="append", metavar="key=value")
     log_p.set_defaults(func=cmd_log)
+
+    validate_p = sub.add_parser("validate", help="Check todo.txt for format violations")
+    validate_p.set_defaults(func=cmd_validate)
 
     args = parser.parse_args()
     args.func(args)
