@@ -189,6 +189,41 @@ def cmd_log(args: argparse.Namespace) -> None:
             print()
 
 
+def cmd_sort(args: argparse.Namespace) -> None:
+    path = Path(args.file) if args.file else get_todo_path()
+    if not path.exists():
+        print(f"{path.name} not found.", file=sys.stderr)
+        sys.exit(1)
+
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    starts = [i for i, ln in enumerate(lines) if _HEADER_RE.match(ln.rstrip("\n"))]
+    if not starts:
+        print("No tasks found.")
+        return
+
+    tasks = parse_todo_file(path)
+    blocks: list[tuple[dict, str]] = []
+    for j, start in enumerate(starts):
+        end = starts[j + 1] if j + 1 < len(starts) else len(lines)
+        blocks.append((tasks[j], "".join(lines[start:end])))
+
+    key = args.key
+    if key == "priority":
+        blocks.sort(key=lambda b: b[0]["priority"])
+    elif key == "project":
+        blocks.sort(key=lambda b: b[0]["project"].lower())
+    elif key == "date":
+        def _parse_date(b: tuple[dict, str]) -> datetime:
+            try:
+                return datetime.strptime(b[0]["date_filed"], "%d %B %Y")
+            except ValueError:
+                return datetime.min
+        blocks.sort(key=_parse_date)
+
+    path.write_text("".join(raw for _, raw in blocks), encoding="utf-8")
+    print(f"Sorted {len(blocks)} task{'s' if len(blocks) != 1 else ''} by {key}.")
+
+
 def cmd_validate(args: argparse.Namespace) -> None:
     path = get_todo_path()
     if not path.exists():
@@ -258,6 +293,11 @@ def main() -> None:
     log_p.add_argument("--simple", action="store_true")
     log_p.add_argument("-filter", dest="filter", action="append", metavar="key=value")
     log_p.set_defaults(func=cmd_log)
+
+    sort_p = sub.add_parser("sort", help="Rewrite todo.txt sorted by a key")
+    sort_p.add_argument("key", choices=["date", "project", "priority"])
+    sort_p.add_argument("-file", dest="file", metavar="PATH", default=None, help="Override target file")
+    sort_p.set_defaults(func=cmd_sort)
 
     validate_p = sub.add_parser("validate", help="Check todo.txt for format violations")
     validate_p.set_defaults(func=cmd_validate)
